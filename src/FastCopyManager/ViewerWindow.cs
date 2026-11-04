@@ -210,14 +210,14 @@ public sealed class ViewerWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, ex.Message, Loc.T("Nelze uložit"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            Msg.Show(this, ex.Message, Loc.T("Nelze uložit"), MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
     private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         if (!_edit || !_dirty) return;
-        var r = MessageBox.Show(this, Loc.T("Soubor je změněný. Uložit?"), "Editor", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+        var r = Msg.Show(this, Loc.T("Soubor je změněný. Uložit?"), "Editor", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
         if (r == MessageBoxResult.Cancel) e.Cancel = true;
         else if (r == MessageBoxResult.Yes) Save();
     }

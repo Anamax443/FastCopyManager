@@ -101,7 +101,7 @@
                       Background="{StaticResource NcBlue}" Foreground="{StaticResource NcText}" BorderThickness="0"
                       ItemContainerStyle="{StaticResource NcItem}"
                       SelectionChanged="List_SelectionChanged"
-                      MouseDoubleClick="List_MouseDoubleClick" PreviewKeyDown="List_PreviewKeyDown">
+                      MouseDoubleClick="List_MouseDoubleClick" MouseRightButtonUp="List_MouseRightButtonUp" PreviewKeyDown="List_PreviewKeyDown">
                 <ListView.View>
                     <GridView x:Name="FullView" ColumnHeaderContainerStyle="{StaticResource NcHeader}">
                         <GridViewColumn Header="Name" Width="210" DisplayMemberBinding="{Binding Display}"/>

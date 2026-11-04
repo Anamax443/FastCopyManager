@@ -21,6 +21,9 @@ F10         Konec
 Alt+F5      Zabalit vybrané (dialog: ZIP / 7z / RAR / TAR.GZ / TAR, komprese, heslo)
             7z zapisuje zabudovaný 7za.exe; RAR jen když je k dispozici WinRAR (Rar.exe)
 Alt+F9      Rozbalit vybraný archiv (zip, rar, 7z, tar) do druhého panelu
+Ctrl+Shift+Enter  Spustit vybraný soubor jako správce (také pravé tlačítko myši)
+Alt+F7      Najít soubor (název, maska *.log, přípona .pdf; index lokálních disků na pozadí)
+Alt+F10     Strom složek (šipky, vpravo/vlevo rozbalí/sbalí, Enter přejde, Esc zavře)
 Alt+F6      Spojit rozdělený soubor (.001, .002 ...)
 Alt+F1/F2   Změnit disk nebo zadat síťovou cestu (\\server\sdileni) v levém / pravém panelu
 Ctrl+G      Zadat cestu (i síťovou); totéž klik na cestu nad panelem; Enter přejde, Esc zruší
@@ -61,6 +64,9 @@ F10         Quit
 Alt+F5      Pack selected items (dialog: ZIP / 7z / RAR / TAR.GZ / TAR, compression, password)
             7z is written by the built-in 7za.exe; RAR only when WinRAR (Rar.exe) is available
 Alt+F9      Unpack the selected archive (zip, rar, 7z, tar) into the other panel
+Ctrl+Shift+Enter  Run the selected file as administrator (also right mouse button)
+Alt+F7      Find file (name, mask *.log, extension .pdf; local disks indexed in the background)
+Alt+F10     Folder tree (arrows, right/left expand/collapse, Enter goes there, Esc closes)
 Alt+F6      Join a split file (.001, .002 ...)
 Alt+F1/F2   Change drive or enter a network path (\\server\share) in the left / right panel
 Ctrl+G      Enter a path (network too); same as clicking the path above the panel; Enter goes, Esc cancels

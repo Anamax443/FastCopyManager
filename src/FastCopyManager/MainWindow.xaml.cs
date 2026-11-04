@@ -17,7 +17,7 @@ public partial class MainWindow : Window
         LoadSettings();
         Closing += (_, e) =>
         {
-            if (_busy && MessageBox.Show(Loc.T("Probíhá kopírování. Opravdu ukončit?"), "FastCopyManager", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            if (_busy && Msg.Show(Loc.T("Probíhá kopírování. Opravdu ukončit?"), "FastCopyManager", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             {
                 e.Cancel = true;
                 return;
@@ -32,6 +32,8 @@ public partial class MainWindow : Window
         RightPanel.StatusMessage += message => StatusText.Text = message;
         LeftPanel.SelectionChangedOut += (_, _) => UpdatePreview();
         RightPanel.SelectionChangedOut += (_, _) => UpdatePreview();
+        LeftPanel.ContextRequested += (item, point) => ShowContextMenu(LeftPanel, item, point);
+        RightPanel.ContextRequested += (item, point) => ShowContextMenu(RightPanel, item, point);
         LeftPanel.NavigateOut += d => OnPanelNavigateOut(LeftPanel, d);
         RightPanel.NavigateOut += d => OnPanelNavigateOut(RightPanel, d);
         CommandBox.GotKeyboardFocus += (_, _) => SetZone(Zone.CommandLine);
@@ -51,7 +53,7 @@ public partial class MainWindow : Window
             LeftPanel.Refresh();
             RightPanel.Refresh();
         };
-        _showJobErrors = text => MessageBox.Show(this, text, Loc.T("Chyby při zpracování"), MessageBoxButton.OK, MessageBoxImage.Warning);
+        _showJobErrors = text => Msg.Show(this, text, Loc.T("Chyby při zpracování"), MessageBoxButton.OK, MessageBoxImage.Warning);
         BuildFKeyBar();
         BuildMenus();
         // Lišta a horní menu musí umět převzít klávesový fokus, jinak by šipky zůstaly "uvízlé" v příkazovém řádku.
@@ -60,7 +62,46 @@ public partial class MainWindow : Window
         MenuBar.Focusable = true;
         MenuBar.FocusVisualStyle = null;
         UpdatePrompt();
+        UpdateAccount();
+        var clock = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        clock.Tick += (_, _) => ClockText.Text = DateTime.Now.ToString("HH:mm:ss");
+        ClockText.Text = DateTime.Now.ToString("HH:mm:ss");
+        clock.Start();
         Loaded += (_, _) => LeftPanel.FocusList();
+    }
+
+    private void UpdateAccount()
+    {
+        AccountText.Text = NetAccount.Summary();
+        AccountText.ToolTip = NetAccount.Detail() + Environment.NewLine + Loc.T("Kliknutím nebo Ctrl+K se připojíš pod jiným účtem.");
+    }
+
+    /// <summary>Ctrl+Shift+K: spustí manažer znovu pod jiným účtem se stejnými cestami v panelech a tento zavře.</summary>
+    private void ShowSwitchUser()
+    {
+        var dialog = new SwitchUserDialog(this);
+        if (dialog.ShowDialog() == true)
+        {
+            var error = NetAccount.RestartAs(dialog.User, dialog.Password, LeftPanel.CurrentPath, RightPanel.CurrentPath);
+            if (error is null) { Close(); return; }
+            Msg.Show(this, error, Loc.T("Změnit účet manažera"), MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        _active.FocusList();
+    }
+
+    private void Account_Click(object sender, MouseButtonEventArgs e) => ShowConnect();
+
+    /// <summary>Ctrl+K: připojení k síťové cestě pod jiným účtem; obsah panelů se nemění.</summary>
+    private void ShowConnect()
+    {
+        var current = _active.CurrentPath;
+        var dialog = new ConnectDialog(this, current.StartsWith(@"\\") ? current : "");
+        if (dialog.ShowDialog() == true && dialog.ConnectedPath is { } path)
+        {
+            UpdateAccount();
+            StatusText.Text = Loc.T("Připojeno: {0}", path);
+        }
+        _active.FocusList();
     }
 
     // ---- horní menu (F9 nebo klik) ----
@@ -93,9 +134,11 @@ public partial class MainWindow : Window
         var refresh = new MenuEntry("Re-read", "Ctrl-R", () => { LeftPanel.Refresh(); RightPanel.Refresh(); });
         var swap = new MenuEntry("Swap panels", "Ctrl-U", SwapPanels);
 
+        _leftMenu = () => PanelMenu(LeftPanel, driveL, refresh, "Ctrl-F1");
+        _rightMenu = () => PanelMenu(RightPanel, driveR, refresh, "Ctrl-F2");
         _menus = new[]
         {
-            new MenuDef("Left", PanelMenu(LeftPanel, driveL, refresh, "Ctrl-F1")),
+            new MenuDef("Left", _leftMenu()),
             new MenuDef("Files", new[] { help, view, edit, copy, move, mkdir, del, MenuEntry.Separator, unpack, pack, join, MenuEntry.Separator, quit }),
             new MenuDef("Disk", new[]
             {
@@ -104,12 +147,12 @@ public partial class MainWindow : Window
             }),
             new MenuDef("Commands", new[]
             {
-                swap, refresh, MenuEntry.Separator,
+                new MenuEntry("Find file", "Alt-F7", ShowFind), new MenuEntry("Run as administrator", "Ctrl-Shift-Enter", RunSelectedAsAdmin), new MenuEntry("Tree", "Alt-F10", ShowTree), new MenuEntry("Connect as other account", "Ctrl-K", ShowConnect), new MenuEntry("Switch account (restart)", "Ctrl-Shift-K", ShowSwitchUser), swap, refresh, MenuEntry.Separator,
                 new MenuEntry("Language CS/EN", "Ctrl-L", ToggleLanguage),
                 new MenuEntry("Start queue", "Ctrl-Enter", StartQueue),
                 new MenuEntry("Clear queue", "Shift-Esc", ClearQueue),
             }),
-            new MenuDef("Right", PanelMenu(RightPanel, driveR, refresh, "Ctrl-F2")),
+            new MenuDef("Right", _rightMenu()),
         };
 
         for (var i = 0; i < _menus.Length; i++)
@@ -139,6 +182,38 @@ public partial class MainWindow : Window
         new MenuEntry("Unsorted", "Ctrl-F7", () => panel.SetSort(SortMode.Unsorted), () => panel.Sort == SortMode.Unsorted),
     };
 
+    private Func<MenuEntry[]> _leftMenu = () => Array.Empty<MenuEntry>();
+    private Func<MenuEntry[]> _rightMenu = () => Array.Empty<MenuEntry>();
+
+    /// <summary>Lokální a mapované síťové disky jako položky menu (seznam se čte při každém otevření, flashky přibývají a mizí).</summary>
+    private MenuEntry[] DriveEntries(FilePanel panel)
+    {
+        var list = new List<MenuEntry>();
+        foreach (var d in DriveInfo.GetDrives())
+        {
+            var letter = d.Name.Substring(0, 2);
+            string label;
+            try
+            {
+                // IsReady na odpojeném síťovém disku může čekat, proto se u sítě nezjišťuje
+                if (d.DriveType != DriveType.Network && !d.IsReady) continue;
+                label = d.DriveType == DriveType.Network ? Loc.T("síťový disk") : d.VolumeLabel;
+            }
+            catch (IOException) { continue; }
+            var name = letter + "  " + label;
+            var path = d.Name;
+            list.Add(new MenuEntry(name, "", () => _ = GoToDrive(panel, path)));
+        }
+        return list.ToArray();
+    }
+
+    private async Task GoToDrive(FilePanel panel, string path)
+    {
+        var error = await panel.GoToAsync(path);
+        if (error is not null) StatusText.Text = error;
+        panel.FocusList();
+    }
+
     private MenuEntry[] PanelMenu(FilePanel panel, MenuEntry drive, MenuEntry refresh, string key) =>
         new[]
         {
@@ -151,6 +226,8 @@ public partial class MainWindow : Window
         .Append(MenuEntry.Separator)
         .Append(refresh)
         .Append(drive)
+        .Append(MenuEntry.Separator)
+        .Concat(DriveEntries(panel))
         .ToArray();
 
     private void OpenMenu(int index)
@@ -159,6 +236,8 @@ public partial class MainWindow : Window
         _menuItem = 0;
         _menuBarIndex = _menuIndex;
         HighlightMenuBar(_menuIndex);
+        if (_menus[_menuIndex].Title == "Left") _menus[_menuIndex] = new MenuDef("Left", _leftMenu());
+        else if (_menus[_menuIndex].Title == "Right") _menus[_menuIndex] = new MenuDef("Right", _rightMenu());
         RenderMenu();
         MenuPopup.PlacementTarget = _menuHeaders[_menuIndex];
         MenuPopup.IsOpen = true;
@@ -621,8 +700,16 @@ public partial class MainWindow : Window
 
         LeftPanel.SortSpec = st?.LeftSort ?? "";
         RightPanel.SortSpec = st?.RightSort ?? "";
-        LeftPanel.Navigate(Pick(st?.Left));
-        RightPanel.Navigate(Pick(st?.Right));
+        // po změně účtu se program spustí znovu a dostane cesty obou panelů z původní instance
+        string? ArgValue(string name)
+        {
+            var args = Environment.GetCommandLineArgs();
+            var i = Array.IndexOf(args, name);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+        }
+        string Start(string? fromArgs, string? saved) => !string.IsNullOrEmpty(fromArgs) && Directory.Exists(fromArgs) ? fromArgs : Pick(saved);
+        LeftPanel.Navigate(Start(ArgValue("--left"), st?.Left));
+        RightPanel.Navigate(Start(ArgValue("--right"), st?.Right));
         if (st is not null)
         {
             VerifyBox.IsChecked = st.Verify;
@@ -697,9 +784,9 @@ public partial class MainWindow : Window
         ("", null), ("", null),
         ("Pack", () => Pack_Click(this, new RoutedEventArgs())),
         ("Join", () => Join_Click(this, new RoutedEventArgs())),
-        ("", null), ("", null),
+        ("Find", ShowFind), ("", null),
         ("Unpack", () => Unpack_Click(this, new RoutedEventArgs())),
-        ("", null),
+        ("Tree", ShowTree),
     };
 
     private void SetFKeyLabels(bool alt)
@@ -717,6 +804,61 @@ public partial class MainWindow : Window
     {
         new HelpWindow(this).ShowDialog();
         _active.FocusList();
+    }
+
+    /// <summary>Pravé tlačítko na položce panelu.</summary>
+    private void ShowContextMenu(FilePanel panel, FileItem item, Point screenPoint)
+    {
+        if (item.IsParent) return;
+        var canRun = !item.IsDir && !panel.InArchive;
+        PopupMenu.Show(this, screenPoint, new[]
+        {
+            new PopupItem(Loc.T("Otevřít"), "Enter", Loc.English ? 'O' : 'O', panel.OpenSelected),
+            new PopupItem(Loc.T("Spustit jako správce"), "Ctrl-Shift-Enter", Loc.English ? 'A' : 'S', RunSelectedAsAdmin, canRun),
+            new PopupItem(Loc.T("Otevřít umístění v Průzkumníku"), "", Loc.English ? 'X' : 'U', () => ShowInExplorer(panel, item), !panel.InArchive),
+            PopupItem.Separator,
+            new PopupItem(Loc.T("Kopírovat"), "F5", Loc.English ? 'C' : 'K', () => Copy_Click(this, new RoutedEventArgs())),
+            new PopupItem(Loc.T("Přesunout"), "F6", Loc.English ? 'M' : 'P', () => Move_Click(this, new RoutedEventArgs())),
+            new PopupItem(Loc.T("Smazat"), "F8", Loc.English ? 'D' : 'M', () => Delete_Click(this, new RoutedEventArgs())),
+        });
+        panel.FocusList();
+    }
+
+    /// <summary>Otevře Průzkumník Windows se označenou položkou (u složky se označí ve svém rodiči).</summary>
+    private void ShowInExplorer(FilePanel panel, FileItem item)
+    {
+        var error = Launcher.ShowInExplorer(item.FullPath);
+        StatusText.Text = error is null ? Loc.T("Otevřeno v Průzkumníku: {0}", item.Name) : Loc.T("Chyba: ") + error;
+    }
+
+    /// <summary>Ctrl+Shift+Enter: spustí vybraný soubor jako správce (UAC).</summary>
+    private void RunSelectedAsAdmin()
+    {
+        if (_active.InArchive) { StatusText.Text = Loc.T("V archivu nelze spustit jako správce."); return; }
+        var file = _active.Selected.FirstOrDefault(i => !i.IsDir);
+        if (file is null) { StatusText.Text = Loc.T("Vyber soubor ke spuštění jako správce."); return; }
+        var error = Launcher.RunAsAdmin(file.FullPath);
+        StatusText.Text = error is null ? Loc.T("Spuštěno jako správce: {0}", file.Name) : Loc.T("Chyba: ") + error;
+    }
+
+    /// <summary>Alt+F7: hledání souborů, vybraný nález se otevře v aktivním panelu.</summary>
+    private void ShowFind()
+    {
+        var panel = _active;
+        var folder = panel.InArchive ? Path.GetDirectoryName(panel.ArchiveFile) ?? panel.CurrentPath : panel.CurrentPath;
+        var hit = FindDialog.Ask(this, folder);
+        if (hit is not null) panel.Navigate(hit.Dir, select: hit.FullPath);
+        panel.FocusList();
+    }
+
+    /// <summary>Alt+F10: strom složek, vybraná složka se otevře v aktivním panelu.</summary>
+    private void ShowTree()
+    {
+        var panel = _active;
+        var start = panel.InArchive ? Path.GetDirectoryName(panel.ArchiveFile) ?? panel.CurrentPath : panel.CurrentPath;
+        var path = TreeDialog.Ask(this, start);
+        if (path is not null) _ = GoToDrive(panel, path);
+        else panel.FocusList();
     }
 
     private void ChangeDrive(FilePanel panel)
@@ -771,6 +913,24 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.Enter)
+        {
+            RunSelectedAsAdmin();
+            e.Handled = true;
+            return;
+        }
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.K)
+        {
+            ShowSwitchUser();
+            e.Handled = true;
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.K)
+        {
+            ShowConnect();
+            e.Handled = true;
+            return;
+        }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.U or Key.R or Key.L or Key.Q or Key.G or Key.Enter)
         {
             if (e.Key == Key.Enter) StartQueue();
@@ -817,6 +977,18 @@ public partial class MainWindow : Window
         if (e.Key == Key.System && e.SystemKey == Key.F5)
         {
             Pack_Click(this, e);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.System && e.SystemKey == Key.F7)
+        {
+            ShowFind();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.System && e.SystemKey == Key.F10)
+        {
+            ShowTree();
             e.Handled = true;
             return;
         }
@@ -879,7 +1051,7 @@ public partial class MainWindow : Window
         var overwrite = false;
         if (conflicts)
         {
-            var r = MessageBox.Show(Loc.T("Některé položky v cíli už existují. Přepsat?") + Environment.NewLine + Loc.T("Ano = přepsat, Ne = přeskočit."),
+            var r = Msg.Show(Loc.T("Některé položky v cíli už existují. Přepsat?") + Environment.NewLine + Loc.T("Ano = přepsat, Ne = přeskočit."),
                 Loc.T("Konflikt"), MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
             if (r == MessageBoxResult.Cancel) return;
             overwrite = r == MessageBoxResult.Yes;
@@ -890,7 +1062,7 @@ public partial class MainWindow : Window
         {
             var msg = Loc.T("Některé soubory jsou větší než 4 GB a cíl je FAT32.") + Environment.NewLine +
                       Loc.T("Rozdělit je na části po 2 GB (.001, .002 ...)? Spojit je půjde přes Files > Join parts.");
-            if (MessageBox.Show(msg, "FAT32", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            if (Msg.Show(msg, "FAT32", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             split = true;
         }
 
@@ -910,7 +1082,7 @@ public partial class MainWindow : Window
         {
             Enqueue(move ? Loc.T("Přesouvám") : Loc.T("Kopíruji"), opt.Verify, async (st, ct) =>
             {
-                await FileOps.CopyAsync(items, dest, opt, st, ct);
+                await Task.Run(() => FileOps.CopyAsync(items, dest, opt, st, ct), ct);
                 if (move) await Task.Run(() => FileOps.Delete(items, recycle: false));
             }, items.Count, source, Describe(items, dest));
         }
@@ -963,7 +1135,7 @@ public partial class MainWindow : Window
         var overwrite = false;
         if (plans.Any(p => FileOps.ExtractConflicts(p.Plan, p.Target)))
         {
-            var r = MessageBox.Show(Loc.T("Některé položky v cíli už existují. Přepsat?") + Environment.NewLine + Loc.T("Ano = přepsat, Ne = přeskočit."),
+            var r = Msg.Show(Loc.T("Některé položky v cíli už existují. Přepsat?") + Environment.NewLine + Loc.T("Ano = přepsat, Ne = přeskočit."),
                 Loc.T("Konflikt"), MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
             if (r == MessageBoxResult.Cancel) return;
             overwrite = r == MessageBoxResult.Yes;
@@ -997,7 +1169,7 @@ public partial class MainWindow : Window
 
         var path = Path.Combine(Other.CurrentPath, request.Name);
         if (File.Exists(path) &&
-            MessageBox.Show(Loc.T("{0} už existuje. Přepsat?", request.Name), Loc.T("Potvrzení"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            Msg.Show(Loc.T("{0} už existuje. Přepsat?", request.Name), Loc.T("Potvrzení"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
 
         var source = _active;
@@ -1038,7 +1210,7 @@ public partial class MainWindow : Window
         }
         var destFile = Path.Combine(Other.CurrentPath, Path.GetFileName(baseName));
         if (File.Exists(destFile) &&
-            MessageBox.Show(Loc.T("{0} už existuje. Přepsat?", Path.GetFileName(destFile)), Loc.T("Potvrzení"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            Msg.Show(Loc.T("{0} už existuje. Přepsat?", Path.GetFileName(destFile)), Loc.T("Potvrzení"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
         var first = sel[0].FullPath;
         Enqueue(Loc.T("Spojuji"), false, (st, ct) => Task.Run(() => FileOps.Join(first, destFile, st, ct), ct), 1, _active, Path.GetFileName(first) + " -> " + destFile);
@@ -1182,9 +1354,17 @@ public partial class MainWindow : Window
             lastDone = done; lastSec = sec;
             var total = Math.Max(stats.Total, 1);
             var left = speed > 1 ? TimeSpan.FromSeconds((total - done) / speed) : TimeSpan.Zero;
+            ProgTitle.Text = (stats.Paused ? Loc.T("[PAUZA] ") : "") + verb;
+            ProgDetail.Text = _currentJob?.Detail ?? "";
+            ProgFile.Text = Path.GetFileName(stats.Current);
+            ProgFill.Width = Math.Max(0, ProgFill.Parent is FrameworkElement pb ? (pb.ActualWidth - 2) * Math.Min(1.0, (double)done / total) : 0);
+            ProgStats.Text = $"{100.0 * done / total:0}%   {speed / 1048576:0} MB/s   " + Loc.T("zbývá") + $" {left:mm\\:ss}" + (_queue.Count > 0 ? "   [" + Loc.T("ve frontě") + ": " + _queue.Count + "]" : "");
             StatusText.Text = (stats.Paused ? Loc.T("[PAUZA] ") : "") + $"{verb}: {Path.GetFileName(stats.Current)}  {100.0 * done / total:0}%  {speed / 1048576:0} MB/s  " + Loc.T("zbývá") + $" {left:mm\\:ss}  " + Loc.T("(P = pauza, Esc = zrušit)") + (_queue.Count > 0 ? "  [" + Loc.T("ve frontě") + ": " + _queue.Count + "]" : "");
         };
         timer.Start();
+        ProgKeys.Text = Loc.T("(P = pauza, Esc = zrušit)");
+        ProgFill.Width = 0;
+        ProgressBox.Visibility = Visibility.Visible;
 
         try
         {
@@ -1204,6 +1384,7 @@ public partial class MainWindow : Window
         finally
         {
             timer.Stop();
+            ProgressBox.Visibility = Visibility.Collapsed;
             _busy = false;
             _cts = null;
             LeftPanel.Refresh();
@@ -1235,7 +1416,7 @@ public partial class MainWindow : Window
         var recycle = FileOps.HasRecycleBin(_active.CurrentPath);
         var what = items.Count == 1 ? items[0].Name : Loc.T("{0} položek", items.Count);
         var where = recycle ? Loc.T("do koše") : Loc.T("NATRVALO (tento disk nemá koš)");
-        if (MessageBox.Show(Loc.T("Smazat {0} {1}?", what, where), Loc.T("Potvrzení"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        if (Msg.Show(Loc.T("Smazat {0} {1}?", what, where), Loc.T("Potvrzení"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
             return;
         try
         {
@@ -1246,25 +1427,5 @@ public partial class MainWindow : Window
         _active.Refresh();
     }
 
-    private string? Prompt(string title, string label, string initial = "")
-    {
-        var box = new TextBox { Margin = new Thickness(0, 6, 0, 12), Text = initial };
-        var ok = new Button { Content = "OK", Width = 80, IsDefault = true };
-        var cancel = new Button { Content = Loc.T("Zrušit"), Width = 80, IsCancel = true, Margin = new Thickness(8, 0, 0, 0) };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        buttons.Children.Add(ok);
-        buttons.Children.Add(cancel);
-        var panel = new StackPanel { Margin = new Thickness(16) };
-        panel.Children.Add(new TextBlock { Text = label });
-        panel.Children.Add(box);
-        panel.Children.Add(buttons);
-        var win = new Window
-        {
-            Title = title, Content = panel, Width = 360, SizeToContent = SizeToContent.Height,
-            Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
-        };
-        ok.Click += (_, _) => win.DialogResult = true;
-        win.Loaded += (_, _) => { box.Focus(); box.SelectAll(); };
-        return win.ShowDialog() == true ? box.Text : null;
-    }
+    private string? Prompt(string title, string label, string initial = "") => PromptDialog.Ask(this, title, label, initial);
 }

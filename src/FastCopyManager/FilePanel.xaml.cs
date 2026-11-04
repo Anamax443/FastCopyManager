@@ -101,7 +101,7 @@ public partial class FilePanel : UserControl
             return Loc.T("Cesta nenalezena: {0}", argument);
         }
 
-        var exists = Task.Run(() => Directory.Exists(target));
+        var exists = Task.Run(() => NetShares.IsServerRoot(target) ? NetShares.List(target).Count > 0 : Directory.Exists(target));
         if (await Task.WhenAny(exists, Task.Delay(8000)) != exists)
             return Loc.T("Cesta nedostupná (vypršel čas): {0}", target);
         if (!await exists) return Loc.T("Cesta nenalezena: {0}", target);
@@ -379,12 +379,24 @@ public partial class FilePanel : UserControl
             var refocus = IsKeyboardFocusWithin;
             var dir = new DirectoryInfo(path);
             var items = new List<FileItem>();
-            if (dir.Parent is not null)
+            var server = NetShares.IsServerRoot(path);
+            if (NetShares.ServerOfShareRoot(path) is { } serverOfShare)
+                items.Add(new FileItem { Name = "..", FullPath = serverOfShare, IsDir = true, IsParent = true });
+            else if (dir.Parent is not null)
                 items.Add(new FileItem { Name = "..", FullPath = dir.Parent.FullName, IsDir = true, IsParent = true });
-            items.AddRange(Sorted(dir.EnumerateDirectories()
-                .Select(d => new FileItem { Name = d.Name, FullPath = d.FullName, IsDir = true, Modified = d.LastWriteTime }), dirs: true));
-            items.AddRange(Sorted(dir.EnumerateFiles()
-                .Select(f => new FileItem { Name = f.Name, FullPath = f.FullName, Size = f.Length, Modified = f.LastWriteTime }), dirs: false));
+            if (server)
+            {
+                var root = dir.FullName.TrimEnd('\\');
+                items.AddRange(Sorted(NetShares.List(root)
+                    .Select(n => new FileItem { Name = n, FullPath = root + "\\" + n, IsDir = true }), dirs: true));
+            }
+            else
+            {
+                items.AddRange(Sorted(dir.EnumerateDirectories()
+                    .Select(d => new FileItem { Name = d.Name, FullPath = d.FullName, IsDir = true, Modified = d.LastWriteTime }), dirs: true));
+                items.AddRange(Sorted(dir.EnumerateFiles()
+                    .Select(f => new FileItem { Name = f.Name, FullPath = f.FullName, Size = f.Length, Modified = f.LastWriteTime }), dirs: false));
+            }
 
             var previous = CurrentPath;
             ArchiveFile = null;
@@ -396,9 +408,9 @@ public partial class FilePanel : UserControl
             ScrollToSelected(refocus);
             PathChanged?.Invoke(this, EventArgs.Empty);
         }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.ComponentModel.Win32Exception)
         {
-            MessageBox.Show(ex.Message, Loc.T("Nelze otevřít"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            Msg.Show(ex.Message, Loc.T("Nelze otevřít"), MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -452,7 +464,7 @@ public partial class FilePanel : UserControl
             }
             catch (Exception ex)
             {
-                MessageBox.Show(ex.Message, Loc.T("Nelze otevřít archiv"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                Msg.Show(ex.Message, Loc.T("Nelze otevřít archiv"), MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
             ArchiveFile = file;
@@ -471,7 +483,7 @@ public partial class FilePanel : UserControl
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, Loc.T("Nelze otevřít archiv"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            Msg.Show(ex.Message, Loc.T("Nelze otevřít archiv"), MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         ArchiveFile = file;
@@ -534,6 +546,10 @@ public partial class FilePanel : UserControl
             _archiveDir = idx < 0 ? "" : trimmed[..(idx + 1)];
             ListArchive();
         }
+        else if (NetShares.ServerOfShareRoot(CurrentPath) is { } serverOfShare)
+        {
+            Navigate(serverOfShare);
+        }
         else if (Directory.GetParent(CurrentPath) is { } parent)
         {
             Navigate(parent.FullName);
@@ -554,7 +570,7 @@ public partial class FilePanel : UserControl
             OpenArchive(item.FullPath);
         else
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(item.FullPath) { UseShellExecute = true }); }
-            catch (Exception ex) { MessageBox.Show(ex.Message, Loc.T("Nelze spustit")); }
+            catch (Exception ex) { Msg.Show(ex.Message, Loc.T("Nelze spustit")); }
     }
 
     private void List_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -563,6 +579,25 @@ public partial class FilePanel : UserControl
             ? $"{i.Name}  {i.SizeText}  {(i.Modified == default ? "" : i.Modified.ToString("d-M-yy H:mm"))}"
             : "";
         SelectionChangedOut?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Pravé tlačítko na položce: položka se vybere (pokud ještě není) a okno ukáže kontextové menu. Bod je na obrazovce ve fyzických pixelech.</summary>
+    public event Action<FileItem, Point>? ContextRequested;
+
+    public void OpenSelected()
+    {
+        if (List.SelectedItem is FileItem item) Open(item);
+    }
+
+    private void List_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        var source = e.OriginalSource as DependencyObject;
+        while (source is not null and not ListViewItem) source = System.Windows.Media.VisualTreeHelper.GetParent(source);
+        if (source is not ListViewItem { DataContext: FileItem item } container) return;
+        if (!container.IsSelected) List.SelectedItem = item;
+        FocusList();
+        ContextRequested?.Invoke(item, List.PointToScreen(e.GetPosition(List)));
+        e.Handled = true;
     }
 
     private void List_MouseDoubleClick(object sender, MouseButtonEventArgs e)
