@@ -393,8 +393,10 @@ public partial class FilePanel : UserControl
             else
             {
                 items.AddRange(Sorted(dir.EnumerateDirectories()
+                    .Where(d => HiddenFiles.IsVisible(d.Attributes))
                     .Select(d => new FileItem { Name = d.Name, FullPath = d.FullName, IsDir = true, Modified = d.LastWriteTime }), dirs: true));
                 items.AddRange(Sorted(dir.EnumerateFiles()
+                    .Where(f => HiddenFiles.IsVisible(f.Attributes))
                     .Select(f => new FileItem { Name = f.Name, FullPath = f.FullName, Size = f.Length, Modified = f.LastWriteTime }), dirs: false));
             }
 

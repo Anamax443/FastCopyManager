@@ -36,6 +36,7 @@ Ctrl+Q      Náhled souboru (txt, md, log ...) ve druhém panelu; Tab nebo šipk
 Ctrl+U      Prohodit panely
 Ctrl+R      Znovu načíst
 Ctrl+L      Jazyk CS / EN
+Ctrl+H      Zobrazit / skrýt skryté soubory (výchozí: skryté jako v Průzkumníku)
 
 Tab         Druhý panel (také šipky vlevo / vpravo)
 Alt (klepnout) nebo Alt+Nahoru   Horní menu odkudkoli (znovu Alt = zpět)
@@ -79,6 +80,7 @@ Ctrl+Q      Quick view of the file (txt, md, log ...) in the other panel; Tab or
 Ctrl+U      Swap panels
 Ctrl+R      Re-read
 Ctrl+L      Language CS / EN
+Ctrl+H      Show / hide hidden files (default: hidden, as in Explorer)
 
 Tab         Other panel (also Left / Right arrows)
 Alt (tap) or Alt+Up   Top menu from anywhere (Alt again = back)

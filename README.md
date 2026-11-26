@@ -26,6 +26,7 @@ Dvoupanelový správce souborů pro Windows (WPF, .NET 10) ve stylu Norton Comma
 | Ctrl+Q | náhled souboru (txt, md, log, kód ...) ve druhém panelu; Tab nebo šipka ho zavře |
 | Ctrl+U / Ctrl+R | prohodit panely / znovu načíst |
 | Ctrl+L | přepnout jazyk CS / EN (také menu Commands > Language) |
+| Ctrl+H | zobrazit / skrýt skryté soubory (výchozí: skryté jako v Průzkumníku; kopírování a mazání složky bere i je) |
 | P / Esc | během kopírování pozastavit / zrušit |
 
 ## Kopírovací jádro

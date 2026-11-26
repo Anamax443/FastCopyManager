@@ -148,6 +148,7 @@ public partial class MainWindow : Window
             new MenuDef("Commands", new[]
             {
                 new MenuEntry("Find file", "Alt-F7", ShowFind), new MenuEntry("Run as administrator", "Ctrl-Shift-Enter", RunSelectedAsAdmin), new MenuEntry("Tree", "Alt-F10", ShowTree), new MenuEntry("Connect as other account", "Ctrl-K", ShowConnect), new MenuEntry("Switch account (restart)", "Ctrl-Shift-K", ShowSwitchUser), swap, refresh, MenuEntry.Separator,
+                new MenuEntry("Hidden files", "Ctrl-H", ToggleHidden, () => HiddenFiles.Show),
                 new MenuEntry("Language CS/EN", "Ctrl-L", ToggleLanguage),
                 new MenuEntry("Start queue", "Ctrl-Enter", StartQueue),
                 new MenuEntry("Clear queue", "Shift-Esc", ClearQueue),
@@ -665,7 +666,7 @@ public partial class MainWindow : Window
 
     // ---- nastavení: poslední složky, cesty na flashce se ukládají relativně k disku s aplikací ----
 
-    private sealed record Settings(string? Left, string? Right, bool Verify, bool LeftBrief = false, bool RightBrief = false, string? Lang = null, string? LeftSort = null, string? RightSort = null);
+    private sealed record Settings(string? Left, string? Right, bool Verify, bool LeftBrief = false, bool RightBrief = false, string? Lang = null, string? LeftSort = null, string? RightSort = null, bool ShowHidden = false);
 
     private static readonly string SettingsPath = Path.Combine(AppPaths.SettingsDirectory, "settings.json");
     private static readonly string LegacySettingsPath = Path.Combine(AppPaths.ExeDirectory, "settings.json");
@@ -698,6 +699,7 @@ public partial class MainWindow : Window
         string Pick(string? saved) =>
             !string.IsNullOrEmpty(saved) && Directory.Exists(FromPortable(saved)) ? FromPortable(saved) : home;
 
+        HiddenFiles.Show = st?.ShowHidden ?? false;
         LeftPanel.SortSpec = st?.LeftSort ?? "";
         RightPanel.SortSpec = st?.RightSort ?? "";
         // po změně účtu se program spustí znovu a dostane cesty obou panelů z původní instance
@@ -722,7 +724,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            var st = new Settings(ToPortable(LeftPanel.CurrentPath), ToPortable(RightPanel.CurrentPath), VerifyBox.IsChecked == true, LeftPanel.Brief, RightPanel.Brief, Loc.Code, LeftPanel.SortSpec, RightPanel.SortSpec);
+            var st = new Settings(ToPortable(LeftPanel.CurrentPath), ToPortable(RightPanel.CurrentPath), VerifyBox.IsChecked == true, LeftPanel.Brief, RightPanel.Brief, Loc.Code, LeftPanel.SortSpec, RightPanel.SortSpec, HiddenFiles.Show);
             Directory.CreateDirectory(AppPaths.SettingsDirectory);
             File.WriteAllText(SettingsPath, System.Text.Json.JsonSerializer.Serialize(st));
         }
@@ -740,6 +742,16 @@ public partial class MainWindow : Window
         Loc.Toggle();
         ApplyLanguage();
         StatusText.Text = Loc.T("Jazyk: čeština");
+    }
+
+    /// <summary>Ctrl+H: zobrazí nebo skryje skryté soubory v obou panelech.</summary>
+    private void ToggleHidden()
+    {
+        HiddenFiles.Show = !HiddenFiles.Show;
+        LeftPanel.Refresh();
+        RightPanel.Refresh();
+        _active.FocusList();
+        StatusText.Text = Loc.T(HiddenFiles.Show ? "Skryté soubory: zobrazeny (Ctrl+H skryje)" : "Skryté soubory: skryty (Ctrl+H zobrazí)");
     }
 
     private void UpdatePrompt() => PromptText.Text = _active.CurrentPath.TrimEnd('\\') + "\\>";
@@ -931,6 +943,12 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.H)
+        {
+            ToggleHidden();
+            e.Handled = true;
+            return;
+        }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.U or Key.R or Key.L or Key.Q or Key.G or Key.Enter)
         {
             if (e.Key == Key.Enter) StartQueue();
@@ -1047,9 +1065,8 @@ public partial class MainWindow : Window
 
         var source = _active;
         var plan = source.InArchive ? source.BuildExtractPlan(items) : null;
-        var conflicts = plan is not null ? FileOps.ExtractConflicts(plan, dest) : FileOps.Conflicts(items, dest);
         var overwrite = false;
-        if (conflicts)
+        if (plan is not null && FileOps.ExtractConflicts(plan, dest))
         {
             var r = Msg.Show(Loc.T("Některé položky v cíli už existují. Přepsat?") + Environment.NewLine + Loc.T("Ano = přepsat, Ne = přeskočit."),
                 Loc.T("Konflikt"), MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
@@ -1066,7 +1083,11 @@ public partial class MainWindow : Window
             split = true;
         }
 
-        var opt = new CopyOptions(overwrite, VerifyBox.IsChecked == true && plan is null, split);
+        // soubory: u každého existujícího cíle se rozhoduje zvlášť (přepsat / přeskočit / vše / jen novější)
+        var skipped = new List<string>();
+        var opt = plan is null
+            ? new CopyOptions(true, VerifyBox.IsChecked == true, split, MakeConflictResolver(skipped))
+            : new CopyOptions(overwrite, false, split);
         if (plan is not null)
         {
             var archive = source.ArchiveFile!;
@@ -1083,9 +1104,38 @@ public partial class MainWindow : Window
             Enqueue(move ? Loc.T("Přesouvám") : Loc.T("Kopíruji"), opt.Verify, async (st, ct) =>
             {
                 await Task.Run(() => FileOps.CopyAsync(items, dest, opt, st, ct), ct);
-                if (move) await Task.Run(() => FileOps.Delete(items, recycle: false));
+                if (move)
+                {
+                    // co se přeskočilo, se nesmí smazat ze zdroje (složku, ve které něco zůstalo, také ne)
+                    var safe = items.Where(i => !skipped.Any(s => s.Equals(i.FullPath, StringComparison.OrdinalIgnoreCase) ||
+                        s.StartsWith(i.FullPath.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))).ToList();
+                    await Task.Run(() => FileOps.Delete(safe, recycle: false));
+                }
             }, items.Count, source, Describe(items, dest));
         }
+    }
+
+    /// <summary>
+    /// Rozhodování o existujících souborech v cíli. Běží na pracovním vlákně, dialog se ukazuje na UI vlákně;
+    /// volba "vše" / "jen novější" platí pro zbytek operace. Přeskočené zdroje se zapisují do skipped.
+    /// </summary>
+    private Func<Conflict, bool> MakeConflictResolver(List<string> skipped)
+    {
+        ConflictAnswer? sticky = null;
+        return c =>
+        {
+            var answer = sticky ?? Dispatcher.Invoke(() => ConflictDialog.Ask(this, c));
+            if (answer == ConflictAnswer.Cancel) throw new OperationCanceledException();
+            if (answer is ConflictAnswer.OverwriteAll or ConflictAnswer.SkipAll or ConflictAnswer.OnlyNewer) sticky = answer;
+            var overwrite = answer switch
+            {
+                ConflictAnswer.Overwrite or ConflictAnswer.OverwriteAll => true,
+                ConflictAnswer.OnlyNewer => c.SrcTime > c.DstTime,
+                _ => false,
+            };
+            if (!overwrite) lock (skipped) skipped.Add(c.Src);
+            return overwrite;
+        };
     }
 
     /// <summary>Rozbalí vybrané archivy do druhého panelu, každý do složky podle názvu archivu.</summary>

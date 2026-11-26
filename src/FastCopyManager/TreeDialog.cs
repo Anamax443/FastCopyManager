@@ -40,9 +40,11 @@ internal sealed class TreeDialog : Window
     private readonly ListBox _list = new();
     private readonly TextBlock _status = new();
     private string? _result;
+    private readonly string _startPath;
 
     private TreeDialog(Window owner, string startPath)
     {
+        _startPath = startPath;
         Owner = owner;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -132,6 +134,7 @@ internal sealed class TreeDialog : Window
             try
             {
                 return new DirectoryInfo(node.FullPath).EnumerateDirectories()
+                    .Where(d => HiddenFiles.IsVisible(d.Attributes) || HiddenFiles.IsOnPath(d.FullName, _startPath))
                     .Select(d => d.Name).OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase).ToList();
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { return new List<string>(); }

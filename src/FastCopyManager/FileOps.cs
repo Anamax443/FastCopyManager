@@ -8,7 +8,14 @@ using SharpCompress.Archives;
 
 namespace FastCopyManager;
 
-public sealed record CopyOptions(bool Overwrite, bool Verify, bool Split = false);
+/// <summary>Soubor, který v cíli už existuje (zdroj a cíl s velikostí a časem).</summary>
+public sealed record Conflict(string Src, long SrcSize, DateTime SrcTime, string Dst, long DstSize, DateTime DstTime);
+
+/// <summary>
+/// Resolve: rozhoduje u každého existujícího cíle zvlášť (true = přepsat, false = přeskočit; zrušení vyhodí OperationCanceledException).
+/// Je-li zadané, musí být Overwrite true, aby se schválené soubory skutečně přepsaly.
+/// </summary>
+public sealed record CopyOptions(bool Overwrite, bool Verify, bool Split = false, Func<Conflict, bool>? Resolve = null);
 
 /// <summary>Sdílený stav kopírování, čte ho UI přes časovač.</summary>
 public sealed class CopyStats
@@ -845,7 +852,16 @@ public static class FileOps
         var split = f.Length > Fat32Limit && IsFat32(dst);
         if (split && !opt.Split)
             throw new IOException(Loc.T("Soubor {0} je větší než 4 GB a cíl je FAT32.", f.Name));
-        if (!opt.Overwrite && File.Exists(split ? dst + ".001" : dst)) return;
+        var existing = split ? dst + ".001" : dst;
+        if (File.Exists(existing))
+        {
+            if (opt.Resolve is { } resolve)
+            {
+                var e = new FileInfo(existing);
+                if (!resolve(new Conflict(f.FullName, f.Length, f.LastWriteTime, existing, e.Length, e.LastWriteTime))) return;
+            }
+            else if (!opt.Overwrite) return;
+        }
         jobs.Add(new Job(f.FullName, dst, f.Length, f.LastWriteTime, split));
     }
 
